@@ -1,51 +1,68 @@
-ProbeDeformer plugins for Maya
-/**
- * @brief Probe Deformer plugin for Maya
- * @section LICENSE The MIT License
- * @section requirements:  Eigen 3:  http://eigen.tuxfamily.org/
- * @section Autodesk Maya: http://www.autodesk.com/products/autodesk-maya/overview
- * @section (included) AffineLib: https://github.com/shizuo-kaji/AffineLib
- * @version 0.20
- * @date  19/Sep/2016
- * @author Shizuo KAJI
- */
+# ProbeDeformerMaya
 
-# Deformers
-There are two versions of deformers:
+Probe-type mesh deformers (`probeDeformer`, `probeDeformerARAP`) and a Viewport 2.0 native `probeLocator` for Autodesk Maya (2014–2027).
 
-1. probeDeformer is a simple vertex based deformer which ignores mesh structure. It is applicable to any mesh and particles.
-2. probeDeformerARAP is a mesh based deformer which try to preserve geometry (ARAP). It is applicable only to "clean" meshes; it is recommended first "cleanup" the target mesh by "Cleanup" => "Remove Zero edges, faces" in Maya's mesh menu.
+<p align="center">
+  <img src="docs/probe-deformer.png" alt="ProbeDeformerMaya" width="620">
+</p>
 
-# Algorithm
-For the detail of the algorithm, refer to the papers
-- "Probe-Type Deformers" by S. Kaji and G. Liu
-in Mathematical Progress in Expressive Image Synthesis II, Volume 18 of the series Mathematics for Industry pp 63-77,
-http://link.springer.com/chapter/10.1007/978-4-431-55483-7_6?no-access=true
-- "A concise parametrisation of affine transformation" by S. Kaji and H. Ochiai, to appear in SIAM J. on Imaging Sciences, http://arxiv.org/abs/1507.05290
+## Installation & Usage / 導入と使い方
 
-# How to compile:
-- Get devkit at https://www.autodesk.com/developmaya
-- For Mac users, look at the included Xcode project file ( or Makefile )
-- For Windows users, look at the included Visual Studio project file. __DO NOT__ turn on AVX or you'll get an exception.
-- on some systems, specifying the compiler option -DEIGEN_DONT_VECTORIZE may be necessary to avoid compilation errors (thank giordi91 for this information)
+1. Download [**`ProbeDeformerMaya-all-platforms.zip`**](https://github.com/shizuo-kaji/ProbeDeformerMaya/releases/latest/download/ProbeDeformerMaya-all-platforms.zip) from [GitHub Releases](https://github.com/shizuo-kaji/ProbeDeformerMaya/releases/latest).
+   - GitHub Actions CI builds binaries for **Windows (`.mll`, Maya 2018–2027)**, **macOS (`.bundle`, Maya 2019–2027; Universal `x86_64` + `arm64` for 2024+)**, and **Linux (`.so`, Maya 2018–2027)**.
+   - Linux prebuilt `.so` binaries target EL8+ (glibc 2.28+, e.g., Rocky/RHEL 8/9, Ubuntu 20.04+); on older EL7 systems, build from source with `build.py`.
+2. Extract the ZIP and drag and drop `install.mel` into the Maya viewport.
+   - Registers Maya versions (`2014`–`2027`) in a single `.mod` file, clears macOS Gatekeeper quarantine (`com.apple.quarantine`), adds a **Probe** button to the `KajiDeformers` shelf, and opens the bilingual (EN / 日本語) UI.
+3. Create or select one or more probes (e.g. **Create Probe Locator**), Shift-select the target mesh, and click **Create probeDeformer** / **Create probeDeformerARAP**.
+   - Sample scenes (`examples/*.ma`) can be opened from the **Samples** menu in the UI.
+- **Updating**: Extract the new Release ZIP (into a separate folder on Windows to avoid locked `.mll` files) and drag and drop the new `install.mel` into Maya. This updates the `.mod` path, shelf button, and UI (if the old plugin is in use in the current scene, restart Maya once). Alternatively, close Maya and overwrite the existing folder.
 
-# How to use:
-1. Place the plugin files in "MAYA_PLUG_IN_PATH"
-2. Place the UI python script files in "MAYA_SCRIPT_PATH"
-3. Open Script editor in Maya and type in the following Python command:
+> `plug-ins/probeLocator.py` uses Maya Python API 2.0 + Viewport 2.0 `MUIDrawManager` (Legacy Viewport is not required).
+
+### 日本語
+1. [GitHub Releases](https://github.com/shizuo-kaji/ProbeDeformerMaya/releases/latest) から [**`ProbeDeformerMaya-all-platforms.zip`**](https://github.com/shizuo-kaji/ProbeDeformerMaya/releases/latest/download/ProbeDeformerMaya-all-platforms.zip) をダウンロードします（GitHub Actions CI が Windows `.mll` / macOS `.bundle` [2024+ Universal] / Linux `.so` をビルドして同梱）。
+   - Linux 版バイナリ（`.so`）は EL8 以降（glibc 2.28+）を対象としています（EL7 環境では `build.py` でソースビルドしてください）。
+2. ZIP を展開し、`install.mel` を Maya のビューポートにドラッグ＆ドロップするとモジュールが登録されます（macOS の検疫属性も解除されます）。
+3. `probeLocator` は Viewport 2.0 ネイティブ描画に対応しており、レガシービューポートの有効化は不要です。
+   - サンプルシーン（`examples/*.ma`）は UI の **サンプル** メニューから開けます。
+- **アップデート方法**: 新しい Release ZIP を展開し（Windows で Maya 起動中は `.mll` ロック回避のため別フォルダへの展開を推奨）、新しい `install.mel` をドラッグ＆ドロップすると `.mod` の参照先・シェルフ・UI が更新されます（現在のシーンで旧ノードを使用中の場合のみ Maya を再起動してください。Maya 終了中なら既存フォルダの上書き展開でも更新できます）。
+
+## Directory Structure
+
+```text
+├── include/           # Shared C++ headers (AffineLib, MeshMaya, tetrise, laplacian, distance, ...)
+├── src/               # Plugin sources (probeDeformer, probeDeformerARAP)
+├── scripts/           # PyMEL-free bilingual UI (ui_probeDeformer.py)
+├── plug-ins/          # probeLocator.py (compiled binaries come from GitHub Releases ZIP)
+├── icons/             # Shelf icon (probeDeformer.svg)
+├── examples/          # Sample scenes (.ma, Maya 2018–2027)
+├── docs/              # Screenshot (probe-deformer.png) and demo video (probe-deformer.mp4)
+├── CMakeLists.txt     # Cross-platform CMake build (Maya 2016–2027)
+├── build.py           # Out-of-tree builder
+└── install.mel        # Drag-and-drop Maya module installer
+```
+
+## Building from Source / ソースからのビルド
+
+```bash
+python -X utf8 build.py --maya 2027
+```
+
+## Legacy Usage / 従来の起動方法
+
+Existing scenes and scripts remain compatible (`probeDeformer` `0x00000103`, `probeDeformerARAP` `0x00000104`, `probeLocator` `0x00000111`):
 
 ```python
 import ui_probeDeformer as ui
 ui.UI_ProbeDeformer()
 ```
 
-- To visualise vertex color, go to "Display" => "Polygon" => "Custom Polygon Display"
-and tick "color" and select "emission."
-- Rendering locators uses OpenGL and the new Viewport disables it by default.
-Set MAYA_ENABLE_LEGACY_VIEWPORT in Maya.env and go to "Preferences" => "Display" => "Viewport 2.0" and choose "OpenGL - Legacy"
+## References
 
-# LIMITATION:
-The ARAP version works only on "clean" meshes.
-First apply "Cleanup" from "Mesh" menu
-to remove zero area faces and zero length edges.
+- S. Kaji and G. Liu, *Probe-Type Deformers*, Mathematical Progress in Expressive Image Synthesis II, Springer Japan, pp. 63–77, 2015. doi:[10.1007/978-4-431-55483-7_6](https://doi.org/10.1007/978-4-431-55483-7_6)
+- S. Kaji and H. Ochiai, *A Concise Parametrization of Affine Transformation*, SIAM Journal on Imaging Sciences, Vol. 9, Issue 3, pp. 1355–1373, 2016. doi:[10.1137/16M1056936](https://doi.org/10.1137/16M1056936)
+- AffineLib: https://github.com/shizuo-kaji/AffineLib
 
+## License
+
+MIT License.

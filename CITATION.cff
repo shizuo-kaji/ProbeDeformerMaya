@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this software in academic work, please cite the paper below."
+type: software
+title: "ProbeDeformerMaya"
+version: "0.3.0"
+authors:
+  - family-names: Kaji
+    given-names: Shizuo
+    orcid: "https://orcid.org/0000-0002-7856-6536"
+license: MIT
+repository-code: "https://github.com/shizuo-kaji/ProbeDeformerMaya"
+preferred-citation:
+  type: book
+  title: "Probe-Type Deformers"
+  authors:
+    - family-names: Kaji
+      given-names: Shizuo
+      orcid: "https://orcid.org/0000-0002-7856-6536"
+    - family-names: Liu
+      given-names: Gengdai
+  collection-title: "Mathematical Progress in Expressive Image Synthesis II"
+  publisher:
+    name: "Springer Japan"
+  start: 63
+  end: 77
+  year: 2015
+  doi: "10.1007/978-4-431-55483-7_6"
