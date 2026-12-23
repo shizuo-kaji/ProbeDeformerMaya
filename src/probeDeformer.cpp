@@ -39,6 +39,8 @@ MObject probeDeformerNode::aVisualisationMultiplier;
 MObject probeDeformerNode::aNormaliseWeight;
 MObject probeDeformerNode::aAreaWeighted;
 MObject probeDeformerNode::aNeighbourWeighting;
+MObject probeDeformerNode::aWeightSmoothness;
+MObject probeDeformerNode::aAlgorithmVersion;
 
 void* probeDeformerNode::creator() { return new probeDeformerNode; }
 
@@ -59,6 +61,9 @@ MStatus probeDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MM
     short visualisationMode = data.inputValue(aVisualisationMode).asShort();
     double effectRadius = std::max(data.inputValue(aEffectRadius).asDouble(), 1e-8);
     double normExponent = data.inputValue(aNormExponent).asDouble();
+    double weightSmoothness = std::max(0.0, data.inputValue(aWeightSmoothness).asDouble());
+    short algorithmVersion = data.inputValue(aAlgorithmVersion).asShort();
+    const bool modern = (algorithmVersion >= 1);
     bool rotationConsistencyVal = data.inputValue(aRotationConsistency).asBool();
     bool frechetSum = data.inputValue(aFrechetSum).asBool();
     double visualisationMultiplier = data.inputValue(aVisualisationMultiplier).asDouble();
@@ -98,6 +103,7 @@ MStatus probeDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MM
     int& numPts = gs.numPts;
 
     B.rotationConsistency = rotationConsistencyVal;
+    B.modernMode = modern;
 
     if (curNumPrb == 0) {
         numPrb = 0;
@@ -151,7 +157,7 @@ MStatus probeDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MM
         } else {
             B.Aff[i] = Matrix4d::Identity();
         }
-        B.centre[i] = transPart(initMatrix[i]);
+        B.centre[i] = modern ? transPart(initMatrix[i]) : Vector3d::Zero();
     }
     B.parametrise(blendMode);
 
@@ -162,11 +168,10 @@ MStatus probeDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MM
     }
 
     if (gs.appliedWeightGen != weightGen || probesChanged || transformChanged) {
-        gs.appliedWeightGen = weightGen;
         std::vector<double> probeWeight(numPrb), probeRadius(numPrb);
         MArrayDataHandle hProbeWeight = data.inputArrayValue(aProbeWeight);
         for (int i = 0; i < numPrb; i++) {
-            probeWeight[i] = readDoubleElementOrDefault(hProbeWeight, activeIndices[i], 1.0);
+            probeWeight[i] = std::max(0.0, readDoubleElementOrDefault(hProbeWeight, activeIndices[i], 1.0));
             probeRadius[i] = probeWeight[i] * effectRadius;
         }
 
@@ -180,22 +185,48 @@ MStatus probeDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MM
         }
         D.setNum(numPrb, numPts, 0);
         D.computeDistPts(pts, B.centre);
+        if (!modern) {
+            std::vector<Vector3d> realCentres(numPrb);
+            for (int i = 0; i < numPrb; ++i) realCentres[i] = transPart(initMatrix[i]);
+            D.computeDistPts(pts, realCentres);
+        }
         D.findClosestPts();
+
+        std::vector<double> sigma;
+        std::vector<Vector3d> hdlPts(numPrb);
+        for (int i = 0; i < numPrb; ++i) hdlPts[i] = transPart(initMatrix[i]);
+        Distance::computeSofteningRadii(pts, hdlPts, weightSmoothness, sigma);
 
         if (weightMode == WM_INV_DISTANCE) {
             for (int j = 0; j < numPts; j++) {
                 for (int i = 0; i < numPrb; i++) {
-                    double d = std::max(D.distPts[i][j], 1e-8);
-                    wr[j][i] = ws[j][i] = wl[j][i] = probeRadius[i] / std::pow(d, normExponent);
+                    double d = std::sqrt(D.distPts[i][j] * D.distPts[i][j] + sigma[i] * sigma[i]);
+                    d = std::max(d, 1e-8);
+                    const double numVal = modern ? probeWeight[i] : probeRadius[i];
+                    wr[j][i] = ws[j][i] = wl[j][i] = numVal / std::pow(d, normExponent);
                 }
             }
         } else if (weightMode == WM_CUTOFF_DISTANCE) {
+            const double p_exp = std::max(normExponent, 0.1);
             for (int j = 0; j < numPts; j++) {
                 for (int i = 0; i < numPrb; i++) {
-                    if (probeRadius[i] <= 1e-12 || D.distPts[i][j] > probeRadius[i]) {
+                    if (probeRadius[i] <= 1e-12 || D.distPts[i][j] >= probeRadius[i]) {
                         wr[j][i] = ws[j][i] = wl[j][i] = 0.0;
                     } else {
-                        wr[j][i] = ws[j][i] = wl[j][i] = std::pow((probeRadius[i] - D.distPts[i][j]) / probeRadius[i], normExponent);
+                        double u = D.distPts[i][j] / probeRadius[i];
+                        wr[j][i] = ws[j][i] = wl[j][i] = modern ? std::pow(1.0 - u * u, p_exp) : std::pow(1.0 - u, p_exp);
+                    }
+                }
+            }
+        } else if (weightMode == WM_GAUSSIAN) {
+            const double g_exp = 2.0 * std::max(normExponent * 0.5, 0.1);
+            for (int j = 0; j < numPts; j++) {
+                for (int i = 0; i < numPrb; i++) {
+                    if (probeRadius[i] <= 1e-12) {
+                        wr[j][i] = ws[j][i] = wl[j][i] = 0.0;
+                    } else {
+                        double u = D.distPts[i][j] / probeRadius[i];
+                        wr[j][i] = ws[j][i] = wl[j][i] = std::exp(-g_exp * u * u);
                     }
                 }
             }
@@ -220,16 +251,45 @@ MStatus probeDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MM
             int dim = makeFaceTet(data, input, inputGeom, mIndex, pts, M.tetList, M.tetMatrix, M.tetWeight);
             if (dim <= 0) return MS::kFailure;
             M.numTet = static_cast<int>(M.tetList.size() / 4);
-            constraint.resize(numPrb);
+            constraint.clear();
+            bool useNbrBand = data.inputValue(aNeighbourWeighting).asBool();
             for (int i = 0; i < numPrb; i++) {
-                constraint[i] = T(i, D.closestPts[i], probeWeight[i]);
-            }
-            if (data.inputValue(aNeighbourWeighting).asBool()) {
-                for (int i = 0; i < numPrb; i++) {
-                    for (int j = 0; j < numPts; j++) {
-                        if (D.distPts[i][j] < effectRadius) {
-                            constraint.push_back(T(i, j, probeWeight[i]));
+                const int cp = D.closestPts[i];
+                if (cp < 0) continue;
+                double d_min = D.distPts[i][cp];
+                if (!modern) {
+                    if (useNbrBand && probeRadius[i] > 1e-12) {
+                        for (int j = 0; j < numPts; j++) {
+                            if (D.distPts[i][j] <= probeRadius[i]) {
+                                constraint.push_back(T(i, j, probeWeight[i]));
+                            }
                         }
+                    } else {
+                        constraint.push_back(T(i, cp, probeWeight[i]));
+                    }
+                    continue;
+                }
+                double r_band = useNbrBand ? std::max(probeRadius[i], 1e-8) : std::max(sigma[i], 1e-8);
+                double r_sq = r_band * r_band;
+                std::vector<std::pair<int, double>> patch;
+                double patchSum = 0.0;
+                for (int j = 0; j < numPts; j++) {
+                    double d = D.distPts[i][j];
+                    double d2_ex = std::max(0.0, d * d - d_min * d_min);
+                    if (d2_ex <= r_sq) {
+                        double q = 1.0 - d2_ex / r_sq;
+                        double w_pin = q * q;
+                        if (w_pin > 1e-12) {
+                            patch.push_back(std::make_pair(j, w_pin));
+                            patchSum += w_pin;
+                        }
+                    }
+                }
+                if (patch.empty() || patchSum <= 1e-12) {
+                    constraint.push_back(T(i, cp, probeWeight[i]));
+                } else {
+                    for (size_t k = 0; k < patch.size(); ++k) {
+                        constraint.push_back(T(i, patch[k].first, probeWeight[i] * (patch[k].second / patchSum)));
                     }
                 }
             }
@@ -238,7 +298,7 @@ MStatus probeDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MM
             M.constraintVal.resize(numConstraint, numPrb);
             M.constraintVal.setZero();
             for (int i = 0; i < numConstraint; i++) {
-                M.constraintVal(i, constraint[i].row()) = constraint[i].value();
+                M.constraintVal(i, constraint[i].row()) = 1.0;
                 M.constraintWeight[i] = std::make_pair(constraint[i].col(), constraint[i].value());
             }
             if (!areaWeighted) {
@@ -251,23 +311,33 @@ MStatus probeDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MM
                 isError = M.ARAPprecompute();
             } else {
                 M.dim = numPts;
-                isError = M.cotanPrecompute();
+                isError = M.cotanPrecompute(areaWeighted);
             }
             if (isError > 0) return MS::kFailure;
             M.harmonicSolve();
             for (int i = 0; i < numPrb; i++) {
                 for (int j = 0; j < numPts; j++) {
-                    wr[j][i] = ws[j][i] = wl[j][i] = M.Sol.coeff(j, i);
+                    wr[j][i] = ws[j][i] = wl[j][i] = std::max(0.0, M.Sol.coeff(j, i));
                 }
             }
         }
 
         short normaliseWeightMode = data.inputValue(aNormaliseWeight).asShort();
+        bool isBoundedLocal = modern && (weightMode == WM_CUTOFF_DISTANCE || weightMode == WM_GAUSSIAN || weightMode == WM_DRAW);
+        const std::vector<double> ones(numPrb, 1.0);
         for (int j = 0; j < numPts; j++) {
-            D.normaliseWeight(normaliseWeightMode, wr[j]);
-            D.normaliseWeight(normaliseWeightMode, ws[j]);
-            D.normaliseWeight(normaliseWeightMode, wl[j]);
+            if (isBoundedLocal) {
+                std::vector<double> nw;
+                Distance::normaliseCoverage(normaliseWeightMode, wr[j], ones, ones, nw); wr[j] = nw;
+                Distance::normaliseCoverage(normaliseWeightMode, ws[j], ones, ones, nw); ws[j] = nw;
+                Distance::normaliseCoverage(normaliseWeightMode, wl[j], ones, ones, nw); wl[j] = nw;
+            } else {
+                D.normaliseWeight(normaliseWeightMode, wr[j]);
+                D.normaliseWeight(normaliseWeightMode, ws[j]);
+                D.normaliseWeight(normaliseWeightMode, wl[j]);
+            }
         }
+        gs.appliedWeightGen = weightGen;
     }
 
     if (weightMode == WM_HARMONIC_TRANS && blendMode == BM_SRL && static_cast<int>(B.logR.size()) == numPrb && static_cast<int>(B.logS.size()) == numPrb) {
@@ -302,39 +372,7 @@ MStatus probeDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MM
     } else {
 #pragma omp parallel for
         for (int j = 0; j < numPts; j++) {
-            std::vector<double> wrr(numPrb), wss(numPrb), wll(numPrb);
-            for (int i = 0; i < numPrb; i++) {
-                wrr[i] = ptsWeight[j] * wr[j][i];
-                wss[i] = ptsWeight[j] * ws[j][i];
-                wll[i] = ptsWeight[j] * wl[j][i];
-            }
-            Matrix4d mat = Matrix4d::Identity();
-            if (blendMode == BM_SRL) {
-                Vector3d l = blendMat(B.L, wll);
-                Matrix3d SS = expSym(blendMat(B.logS, wss));
-                Matrix3d RR = frechetSum ? frechetSO(B.R, wrr) : expSO(blendMat(B.logR, wrr));
-                mat = pad(SS * RR, l);
-            } else if (blendMode == BM_SSE) {
-                Matrix3d SS = expSym(blendMat(B.logS, wss));
-                Matrix4d RR = expSE(blendMat(B.logSE, wrr));
-                mat = pad(SS, Vector3d::Zero()) * RR;
-            } else if (blendMode == BM_LOG3) {
-                Matrix3d RR = blendMat(B.logGL, wrr).exp();
-                Vector3d l = blendMat(B.L, wll);
-                mat = pad(RR, l);
-            } else if (blendMode == BM_LOG4) {
-                mat = blendMat(B.logAff, wrr).exp();
-            } else if (blendMode == BM_SQL) {
-                Vector4d q = blendQuat(B.quat, wrr);
-                Vector3d l = blendMat(B.L, wll);
-                Matrix3d SS = blendMatLin(B.S, wss);
-                Quaternion<double> Qrot(q[3], q[0], q[1], q[2]);
-                Qrot.normalize();
-                Matrix3d RR = Qrot.toRotationMatrix().transpose();
-                mat = pad(SS * RR, l);
-            } else if (blendMode == BM_AFF) {
-                mat = blendMatLin(B.Aff, wrr);
-            }
+            Matrix4d mat = B.blend(blendMode, wr[j], ws[j], wl[j], frechetSum, ptsWeight[j]);
             RowVector4d p = pad(pts[j]) * mat;
             MPoint dp(p[0], p[1], p[2]);
             if (worldMode) dp *= worldToLocal;
@@ -391,7 +429,7 @@ MStatus probeDeformerNode::initialize() {
     attributeAffects(aInitMatrix, outputGeom);
     attributeAffects(aInitMatrix, aComputeWeight);
 
-    aBlendMode = eAttr.create("blendMode", "bm", BM_SRL);
+    aBlendMode = eAttr.create("blendMode", "bm", BM_SSE);
     eAttr.addField("expSO+expSym", BM_SRL);
     eAttr.addField("expSE+expSym", BM_SSE);
     eAttr.addField("logmatrix3", BM_LOG3);
@@ -438,13 +476,14 @@ MStatus probeDeformerNode::initialize() {
     eAttr.addField("inverse", WM_INV_DISTANCE);
     eAttr.addField("cutoff", WM_CUTOFF_DISTANCE);
     eAttr.addField("draw", WM_DRAW);
+    eAttr.addField("gaussian", WM_GAUSSIAN);
     eAttr.addField("harmonic-cotan", WM_HARMONIC_COTAN);
     eAttr.setStorable(true);
     addAttribute(aWeightMode);
     attributeAffects(aWeightMode, outputGeom);
     attributeAffects(aWeightMode, aComputeWeight);
 
-    aAreaWeighted = nAttr.create("areaWeighted", "aw", MFnNumericData::kBoolean, false);
+    aAreaWeighted = nAttr.create("areaWeighted", "aw", MFnNumericData::kBoolean, true);
     nAttr.setStorable(true);
     addAttribute(aAreaWeighted);
     attributeAffects(aAreaWeighted, outputGeom);
@@ -457,11 +496,29 @@ MStatus probeDeformerNode::initialize() {
     attributeAffects(aEffectRadius, outputGeom);
     attributeAffects(aEffectRadius, aComputeWeight);
 
-    aNormExponent = nAttr.create("normExponent", "ne", MFnNumericData::kDouble, 1.0);
+    aNormExponent = nAttr.create("normExponent", "ne", MFnNumericData::kDouble, 2.0);
     nAttr.setStorable(true);
     addAttribute(aNormExponent);
     attributeAffects(aNormExponent, outputGeom);
     attributeAffects(aNormExponent, aComputeWeight);
+
+    aWeightSmoothness = nAttr.create("weightSmoothness", "wsm", MFnNumericData::kDouble, 0.35);
+    nAttr.setMin(0.0);
+    nAttr.setMax(5.0);
+    nAttr.setKeyable(true);
+    nAttr.setStorable(true);
+    addAttribute(aWeightSmoothness);
+    attributeAffects(aWeightSmoothness, outputGeom);
+    attributeAffects(aWeightSmoothness, aComputeWeight);
+
+    aAlgorithmVersion = nAttr.create("algorithmVersion", "algv", MFnNumericData::kShort, 1);
+    nAttr.setMin(0);
+    nAttr.setMax(1);
+    nAttr.setStorable(true);
+    nAttr.setKeyable(false);
+    addAttribute(aAlgorithmVersion);
+    attributeAffects(aAlgorithmVersion, outputGeom);
+    attributeAffects(aAlgorithmVersion, aComputeWeight);
 
     aProbeWeight = nAttr.create("probeWeight", "prw", MFnNumericData::kDouble, 1.0);
     nAttr.setArray(true);
@@ -499,7 +556,6 @@ MStatus probeDeformerNode::initialize() {
     attributeAffects(aWeightCurveL, outputGeom);
     attributeAffects(aWeightCurveL, aComputeWeight);
 
-    MGlobal::executeCommand("makePaintable -attrType multiFloat -sm deformer probeDeformer weights;");
     return MS::kSuccess;
 }
 
@@ -533,6 +589,7 @@ MStatus initializePlugin(MObject obj) {
                                  probeDeformerNode::creator, probeDeformerNode::initialize,
                                  MPxNode::kDeformerNode);
     CHECK_MSTATUS_AND_RETURN_IT(status);
+    MGlobal::executeCommand("makePaintable -attrType multiFloat -sm deformer probeDeformer weights;");
     return status;
 }
 
@@ -541,5 +598,6 @@ MStatus uninitializePlugin(MObject obj) {
     MFnPlugin plugin(obj);
     status = plugin.deregisterNode(probeDeformerNode::id);
     CHECK_MSTATUS_AND_RETURN_IT(status);
+    MGlobal::executeCommand("makePaintable -attrType multiFloat -sm deformer probeDeformer weights;");
     return status;
 }

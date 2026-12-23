@@ -71,6 +71,8 @@ public:
     static MObject aNormaliseWeight;
     static MObject aAreaWeighted;
     static MObject aNeighbourWeighting;
+    static MObject aWeightSmoothness;
+    static MObject aAlgorithmVersion;
 
 private:
     uint64_t arapGen;
